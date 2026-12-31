@@ -351,5 +351,6 @@ class OvmsCellularModemFactory
   };
 
 extern OvmsCellularModemFactory MyCellularModemFactory;
+extern modem* MyModem;
 
 #endif //#ifndef __OVMS_CELLULAR_H__
