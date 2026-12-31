@@ -1,6 +1,12 @@
 Open Vehicle Monitor System v3 - Change log
 
 ????-??-?? ???  ???????  OTA release
+- Cellular: fixed SMS reception for pre-init / CSDH=0 `+CMT:` URCs and stored SMS.
+    Split the modem AT init chains in `ovms_cellular` and SIMCOM drivers so an unsupported
+    optional command (`+CLIP=1`, `+AUTOCSQ=1,1`, etc.) cannot abort `E0`, `+CMGF=1`, `+CSDH=1`,
+    or `+CNMI=1,2,0,0,0`. Added fallback parsing for 3-field `+CMT:` headers (flushed on next
+    AT response/URC or 1-2s idle timeout), `+CMTI:` / `+CPIN: READY` handling, and asynchronous
+    `AT+CMGL="ALL"` + `AT+CMGD` polling after MUX init.
 - Cellular: added SMS shell command control with sender whitelist and vehicle PIN check
     (`[password] pin`). SMS format: `<PIN> <command>` (or `<PIN>: <command>`). Rejects
     commands if whitelist or PIN is missing; locks a sender for 300s after 3 invalid PIN

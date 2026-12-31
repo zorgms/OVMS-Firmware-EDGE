@@ -1274,11 +1274,14 @@ void modem::ProcessReceivedSms(const std::string& sender, const std::string& tim
     data = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(u16);
     }
 
-  // Forward SMS to system & user:
-  ESP_LOGI(TAG, "SMS from %s (%s): %s", sender.c_str(), timestamp.c_str(), data.c_str());
-  MyEvents.SignalEvent("system.modem.received.sms", (void*)raw_sms.c_str(), raw_sms.size() + 1);
-  MyNotify.NotifyStringf("info", "modem.received.sms", "SMS From: %s\nDate: %s\n\n%s",
-    sender.c_str(), timestamp.c_str(), data.c_str());
+  if (!MySms.HandleIncomingSms(sender, timestamp, data))
+    {
+    // Forward non-command SMS to system & user:
+    ESP_LOGI(TAG, "SMS from %s (%s): %s", sender.c_str(), timestamp.c_str(), data.c_str());
+    MyEvents.SignalEvent("system.modem.received.sms", (void*)raw_sms.c_str(), raw_sms.size() + 1);
+    MyNotify.NotifyStringf("info", "modem.received.sms", "SMS From: %s\nDate: %s\n\n%s",
+      sender.c_str(), timestamp.c_str(), data.c_str());
+    }
   }
 
 void modem::FlushUnfinishedSms()
