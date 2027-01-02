@@ -39,6 +39,7 @@ static const char *TAG = "cellular";
 #include <locale>
 #include "ovms_cellular.h"
 #include "ovms_sms.h"
+#include "ovms_sms.h"
 #include "ovms_peripherals.h"
 #include "ovms_netmanager.h"
 #include "metrics_standard.h"
@@ -1256,6 +1257,39 @@ static bool IsAtResponseOrUrc(const std::string& s)
   return false;
   }
 
+bool modem::IsDuplicateSms(const std::string& sender, const std::string& timestamp, const std::string& text)
+  {
+  std::string norm_text = text;
+  while (!norm_text.empty() && (norm_text.back() == '\n' || norm_text.back() == '\r'))
+    norm_text.pop_back();
+
+  uint32_t now = monotonictime;
+  OvmsMutexLock lock(&m_sms_dedup_mutex);
+
+  while (!m_recent_sms.empty() && (now - m_recent_sms.front().seen_at) > 120)
+    m_recent_sms.pop_front();
+
+  for (size_t i = 0; i < m_recent_sms.size(); ++i)
+    {
+    if (m_recent_sms[i].sender == sender &&
+        m_recent_sms[i].timestamp == timestamp &&
+        m_recent_sms[i].text == norm_text)
+      {
+      return true;
+      }
+    }
+
+  if (m_recent_sms.size() >= 16)
+    m_recent_sms.pop_front();
+  SmsDedupEntry entry;
+  entry.sender = sender;
+  entry.timestamp = timestamp;
+  entry.text = norm_text;
+  entry.seen_at = now;
+  m_recent_sms.push_back(entry);
+  return false;
+  }
+
 void modem::ProcessReceivedSms(const std::string& sender, const std::string& timestamp, int coding, std::string data, const std::string& raw_sms)
   {
   ESP_LOGI(TAG, "SMS received from %s (%s) (%d bytes)", sender.c_str(), timestamp.c_str(), (int)data.size());
@@ -1272,6 +1306,12 @@ void modem::ProcessReceivedSms(const std::string& sender, const std::string& tim
     size_t hexend = data.find_first_not_of("0123456789ABCDEFabcdef", 0);
     std::u16string u16 = hexdecode_u16(data.substr(0, hexend));
     data = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(u16);
+    }
+
+  if (IsDuplicateSms(sender, timestamp, data))
+    {
+    ESP_LOGI(TAG, "Duplicate SMS from %s (%s) ignored", sender.c_str(), timestamp.c_str());
+    return;
     }
 
   if (!MySms.HandleIncomingSms(sender, timestamp, data))
@@ -1411,7 +1451,7 @@ void modem::PollStoredSmsTask()
 
   std::vector<std::string> lines;
   size_t pos = 0;
-  while (pos <= out.size())
+  while (pos < out.size())
     {
     size_t nl = out.find('\n', pos);
     std::string l = (nl == std::string::npos) ? out.substr(pos) : out.substr(pos, nl - pos);
@@ -1426,6 +1466,7 @@ void modem::PollStoredSmsTask()
   struct StoredSmsItem
     {
     int index;
+    int coding;
     std::string sender;
     std::string timestamp;
     std::string text;
@@ -1443,14 +1484,32 @@ void modem::PollStoredSmsTask()
     int index = atoi(fields[0].c_str());
     const std::string& stat = fields[1];
     bool is_received = (stat.compare(0, 3, "REC") == 0 || stat == "0" || stat == "1");
-    bool has_length = (fields.size() >= 7);
-    int length = has_length ? atoi(fields[6].c_str()) : -1;
+    int coding = 0;
+    bool has_length = false;
+    int length = -1;
+    if (fields.size() >= 12)
+      {
+      // With AT+CSDH=1 (3GPP TS 27.005):
+      // +CMGL: <index>,<stat>,<oa/da>,<alpha>,<scts>,<tooa/toda>,<fo>,<pid>,<dcs>,<sca>,<tosca>,<length>
+      coding = atoi(fields[8].c_str());
+      if (!fields[11].empty())
+        {
+        has_length = true;
+        length = atoi(fields[11].c_str());
+        }
+      }
+    else if (fields.size() == 7 && !fields[6].empty())
+      {
+      has_length = true;
+      length = atoi(fields[6].c_str());
+      }
+    bool is_ucs2 = ((coding & 15) >= 8 && (coding & 15) <= 11);
 
     std::string body;
     size_t j = i + 1;
     while (j < lines.size())
       {
-      if (has_length && length >= 0 && (int)body.size() >= length)
+      if (!is_ucs2 && has_length && length >= 0 && (int)body.size() >= length)
         break;
       if (lines[j].compare(0, 7, "+CMGL: ") == 0)
         break;
@@ -1467,11 +1526,12 @@ void modem::PollStoredSmsTask()
 
     if (!is_received || index < 0)
       continue;
-    if (has_length && length >= 0 && (int)body.size() > length)
+    if (!is_ucs2 && has_length && length >= 0 && (int)body.size() > length)
       body.resize((size_t)length);
 
     StoredSmsItem item;
     item.index = index;
+    item.coding = coding;
     item.sender = fields[2];
     item.timestamp = fields[4];
     item.text = body;
@@ -1491,7 +1551,7 @@ void modem::PollStoredSmsTask()
       ESP_LOGW(TAG, "Failed to delete stored SMS #%d: %s", items[i].index, delout.c_str());
 
     std::string raw_sms = "+CMT: \"" + items[i].sender + "\",\"\",\"" + items[i].timestamp + "\"\n" + items[i].text;
-    ProcessReceivedSms(items[i].sender, items[i].timestamp, 0, items[i].text, raw_sms);
+    ProcessReceivedSms(items[i].sender, items[i].timestamp, items[i].coding, items[i].text, raw_sms);
     }
   }
 
